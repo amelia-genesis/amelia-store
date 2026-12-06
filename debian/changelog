@@ -1,3 +1,12 @@
+amelia-store (0.1.0-3) testing; urgency=medium
+
+  * Replace Gtk.DropDown with inline MD3 segmented source buttons (All/Flatpak/APT).
+  * Wrap top bar and rail brand icon in Gtk.WindowHandle for window dragging.
+  * Load full Flathub AppStream XML catalog (~4,800+ apps with icons/screenshots)
+    and Debian Forky GUI APT packages, with Adw.Avatar fallback (no broken icons).
+
+ -- Limorina <limorina@users.noreply.github.com>  Sun, 06 Dec 2026 08:20:00 +0700
+
 amelia-store (0.1.0-2) testing; urgency=medium
 
   * Strip amelia-shell LD_LIBRARY_PATH entries in bin/amelia-store before

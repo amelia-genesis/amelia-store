@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Unified AppStream, Flatpak, and APT (PackageKit) backend for Amelia Store."""
 
+import concurrent.futures
+import glob
+import gzip
 import hashlib
 import json
 import os
@@ -8,7 +11,9 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import urllib.request
+import xml.etree.ElementTree as ET
 from typing import Callable, Optional
 
 from .models import (
@@ -159,6 +164,7 @@ class StoreBackend:
         self._lock = threading.Lock()
         self._install_states: dict[str, dict] = {}
         self._apps: dict[str, AppEntry] = {}
+        self._media_pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
 
     def has_flatpak(self) -> bool:
         return shutil.which("flatpak") is not None
@@ -174,7 +180,7 @@ class StoreBackend:
         except Exception:
             return False
 
-    def load_catalog(self) -> list[AppEntry]:
+    def load_catalog(self, force_refresh: bool = False) -> list[AppEntry]:
         apps: dict[str, AppEntry] = {}
 
         # 1. Seed with curated entries so the UI is immediately rich.
@@ -183,7 +189,7 @@ class StoreBackend:
                 app_id=raw["id"],
                 name=raw["name"],
                 summary=raw["summary"],
-                source=raw["source"] if self.has_flatpak() else "apt",
+                source=raw["source"],
                 package_name=raw["package"],
                 categories=list(raw["categories"]),
                 icon_name=raw["icon"],
@@ -191,8 +197,14 @@ class StoreBackend:
             )
             apps[entry.app_id] = entry
 
-        # 2. Merge system & Flatpak AppStream catalog via gir1.2-appstream-1.0.
+        # 2. Merge local AppStream catalog (if swcatalog/app-info exists).
         self._load_appstream_components(apps)
+
+        # 3. Merge full Flathub catalog (~4,800+ apps with icons & screenshots).
+        self._load_flathub_appstream(apps, force_refresh=force_refresh)
+
+        # 4. Merge Debian Forky / Testing GUI packages from APT lists.
+        self._load_debian_apt_packages(apps)
 
         # 3. Detect installed Flatpak apps and APT packages.
         installed_flatpaks = self._get_installed_flatpaks()
@@ -214,6 +226,247 @@ class StoreBackend:
         self._export_shell_search_index(list(apps.values()))
         return sorted(apps.values(), key=lambda a: a.name.lower())
 
+    def _load_flathub_appstream(
+        self, apps: dict[str, AppEntry], force_refresh: bool = False
+    ) -> None:
+        cache_dir = os.path.dirname(media_cache_dir())
+        os.makedirs(cache_dir, exist_ok=True)
+        cache_path = os.path.join(cache_dir, "flathub-appstream.xml.gz")
+        url = "https://dl.flathub.org/repo/appstream/x86_64/appstream.xml.gz"
+
+        need_fetch = force_refresh or not os.path.isfile(cache_path)
+        if not need_fetch:
+            age = time.time() - os.path.getmtime(cache_path)
+            if age > 86400:
+                need_fetch = True
+
+        if need_fetch:
+            try:
+                req = urllib.request.Request(
+                    url, headers={"User-Agent": "AmeliaStore/0.1"}
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    data = resp.read()
+                tmp = f"{cache_path}.tmp.{os.getpid()}"
+                with open(tmp, "wb") as fh:
+                    fh.write(data)
+                os.replace(tmp, cache_path)
+            except Exception:
+                if not os.path.isfile(cache_path):
+                    return
+
+        try:
+            with gzip.open(cache_path, "rb") as fh:
+                root = ET.parse(fh).getroot()
+        except Exception:
+            return
+
+        icon_cdn = "https://dl.flathub.org/repo/appstream/x86_64/icons/128x128"
+        for comp in root.findall("component"):
+            ctype = comp.attrib.get("type", "")
+            if ctype not in ("desktop-application", "desktop"):
+                continue
+            cid = (comp.findtext("id") or "").strip()
+            name = (comp.findtext("name") or "").strip()
+            if not cid or not name:
+                continue
+            norm_id = cid[:-8] if cid.endswith(".desktop") else cid
+            summary = (comp.findtext("summary") or "").strip()
+            dev = (
+                comp.findtext("developer/name")
+                or comp.findtext("developer_name")
+                or ""
+            ).strip()
+
+            desc_el = comp.find("description")
+            desc = ""
+            if desc_el is not None:
+                desc = " ".join("".join(desc_el.itertext()).split())
+
+            cats = [
+                c.text.strip()
+                for c in comp.findall("categories/category")
+                if c.text and c.text.strip()
+            ]
+
+            icon_url = ""
+            for ic in comp.findall("icon"):
+                itype = ic.attrib.get("type", "")
+                val = (ic.text or "").strip()
+                if not val:
+                    continue
+                if itype == "remote" and val.startswith("http"):
+                    icon_url = val
+                    if "128x128" in val:
+                        break
+                elif itype == "cached" and not icon_url:
+                    icon_url = f"{icon_cdn}/{val}"
+
+            screenshots: list[str] = []
+            for sc in comp.findall("screenshots/screenshot")[:4]:
+                best = ""
+                for img in sc.findall("image"):
+                    u = (img.text or "").strip()
+                    if not u:
+                        continue
+                    best = u
+                    if "752x" in u or "1248x" in u:
+                        break
+                if best:
+                    screenshots.append(best)
+
+            existing = apps.get(norm_id)
+            if existing:
+                if icon_url and not existing.icon_url:
+                    existing.icon_url = icon_url
+                if screenshots and not existing.screenshots:
+                    existing.screenshots = screenshots
+                if desc and not existing.description:
+                    existing.description = desc
+                if dev and not existing.developer:
+                    existing.developer = dev
+                if cats and not existing.categories:
+                    existing.categories = cats
+            else:
+                apps[norm_id] = AppEntry(
+                    app_id=norm_id,
+                    name=name,
+                    summary=summary,
+                    description=desc or summary,
+                    developer=dev,
+                    source="flatpak",
+                    package_name=norm_id.split(".")[-1].lower(),
+                    categories=cats,
+                    icon_name=norm_id,
+                    icon_url=icon_url,
+                    screenshots=screenshots,
+                    desktop_id=f"{norm_id}.desktop",
+                )
+
+    def _load_debian_apt_packages(self, apps: dict[str, AppEntry]) -> None:
+        gui_sections = {
+            "x11",
+            "gnome",
+            "kde",
+            "graphics",
+            "video",
+            "sound",
+            "games",
+            "editors",
+            "web",
+            "net",
+            "utils",
+            "mail",
+            "office",
+            "science",
+            "education",
+            "math",
+        }
+        sec_to_cats = {
+            "games": ["Game"],
+            "graphics": ["Graphics"],
+            "video": ["AudioVideo"],
+            "sound": ["AudioVideo"],
+            "editors": ["Office", "Utility"],
+            "office": ["Office"],
+            "web": ["Network"],
+            "net": ["Network"],
+            "mail": ["Network", "Office"],
+            "utils": ["Utility"],
+            "science": ["Science", "Education"],
+            "education": ["Education"],
+            "math": ["Science", "Education"],
+            "gnome": ["Utility"],
+            "kde": ["Utility"],
+            "x11": ["Utility"],
+        }
+        gui_deps = (
+            "libgtk",
+            "libqt",
+            "libsdl",
+            "libwx",
+            "libfltk",
+            "libx11",
+            "libwayland",
+            "libgdk",
+            "libadwaita",
+            "libglfw",
+            "python3-gi",
+            "python3-pyqt",
+            "python3-tk",
+            "libtk",
+        )
+        skip_suffixes = (
+            "-dev",
+            "-doc",
+            "-dbg",
+            "-dbgsym",
+            "-common",
+            "-data",
+            "-l10n",
+            "-locale",
+            "-locales",
+            "-plugins",
+            "-plugin",
+        )
+
+        by_pkg = {
+            a.package_name.lower(): a for a in apps.values() if a.package_name
+        }
+
+        for path in sorted(glob.glob("/var/lib/apt/lists/*_Packages")):
+            try:
+                fh = open(path, "r", encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            with fh:
+                pkg = sec = desc = deps = ver = ""
+                for line in fh:
+                    if line == "\n":
+                        if (
+                            pkg
+                            and sec in gui_sections
+                            and not pkg.startswith("lib")
+                            and not pkg.endswith(skip_suffixes)
+                            and any(k in deps for k in gui_deps)
+                        ):
+                            existing = by_pkg.get(pkg.lower())
+                            if existing and existing.source == "apt":
+                                if ver and not existing.version:
+                                    existing.version = ver
+                                if desc and not existing.summary:
+                                    existing.summary = desc
+                            elif f"apt:{pkg}" not in apps and pkg not in apps:
+                                pretty = pkg.replace("-", " ").title()
+                                app_id = f"apt:{pkg}"
+                                apps[app_id] = AppEntry(
+                                    app_id=app_id,
+                                    name=pretty,
+                                    summary=desc or f"Debian Forky package ({pkg})",
+                                    description=desc or f"Debian package {pkg} ({sec})",
+                                    source="apt",
+                                    package_name=pkg,
+                                    categories=sec_to_cats.get(sec, ["Utility"]),
+                                    icon_name=pkg,
+                                    icon_url=existing.icon_url if existing else "",
+                                    screenshots=list(existing.screenshots)
+                                    if existing
+                                    else [],
+                                    version=ver,
+                                    desktop_id=f"{pkg}.desktop",
+                                )
+                        pkg = sec = desc = deps = ver = ""
+                    elif line.startswith("Package: "):
+                        pkg = line[9:].strip()
+                    elif line.startswith("Section: "):
+                        sec = line[9:].strip().split("/")[-1].lower()
+                    elif line.startswith("Description: "):
+                        desc = line[13:].strip()
+                    elif line.startswith("Depends: "):
+                        deps = line[9:].lower()
+                    elif line.startswith("Version: "):
+                        ver = line[9:].strip()
+
     def _load_appstream_components(self, apps: dict[str, AppEntry]) -> None:
         try:
             import gi
@@ -230,10 +483,7 @@ class StoreBackend:
             return
 
         components = pool.get_components()
-        limit = 350
         for i in range(components.get_size()):
-            if len(apps) >= limit:
-                break
             comp = components.index_safe(i)
             if comp is None or comp.get_kind() != AppStream.ComponentKind.DESKTOP_APP:
                 continue
@@ -355,7 +605,7 @@ class StoreBackend:
         payload = {
             "apps": [
                 {"id": a.app_id, "name": a.name, "summary": a.summary}
-                for a in apps[:400]
+                for a in apps[:2000]
             ]
         }
         try:
@@ -404,16 +654,31 @@ class StoreBackend:
                 self._publish_install_state(app, "error", 0.0)
             on_done(ok, msg)
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._media_pool.submit(worker)
 
     def _run_flatpak_install(
         self, app: AppEntry, on_progress: Callable[[float, str], None]
     ) -> tuple[bool, str]:
         self._publish_install_state(app, "installing", 0.15)
-        on_progress(0.15, "Installing via Flatpak…")
+        on_progress(0.15, "Ensuring Flathub remote…")
+        subprocess.run(
+            [
+                "flatpak",
+                "remote-add",
+                "--if-not-exists",
+                "--user",
+                "flathub",
+                "https://dl.flathub.org/repo/flathub.flatpakrepo",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        on_progress(0.25, "Installing via Flatpak…")
         cmd = [
             "flatpak",
             "install",
+            "--user",
             "--noninteractive",
             "-y",
             "flathub",
@@ -491,7 +756,7 @@ class StoreBackend:
             else:
                 on_done(False, (res.stderr or res.stdout).strip() or "Uninstall failed.")
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._media_pool.submit(worker)
 
     def launch_app(self, app: AppEntry) -> None:
         if app.desktop_id and shutil.which("gtk-launch"):
@@ -532,4 +797,4 @@ class StoreBackend:
             except Exception:
                 on_ready(None)
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._media_pool.submit(worker)

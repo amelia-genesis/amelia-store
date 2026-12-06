@@ -73,15 +73,45 @@ STORE_CSS = b"""
 """
 
 
-def _make_app_icon_widget(app: AppEntry, size: int) -> Gtk.Image:
+def _make_app_icon_widget(
+    app: AppEntry, size: int, backend: StoreBackend | None = None
+) -> Gtk.Widget:
     if app.icon_name and os.path.isabs(app.icon_name) and os.path.isfile(app.icon_name):
         img = Gtk.Image.new_from_file(app.icon_name)
-    elif app.icon_name:
-        img = Gtk.Image.new_from_icon_name(app.icon_name)
-    else:
-        img = Gtk.Image.new_from_icon_name("application-x-executable")
-    img.set_pixel_size(size)
-    return img
+        img.set_pixel_size(size)
+        return img
+
+    if app.icon_url and backend is not None:
+        holder = Gtk.Box()
+        holder.set_size_request(size, size)
+        holder.set_halign(Gtk.Align.CENTER)
+        holder.set_valign(Gtk.Align.CENTER)
+        avatar = Adw.Avatar(size=size, text=app.name, show_initials=True)
+        holder.append(avatar)
+
+        def _swap(path: str | None) -> bool:
+            if path and os.path.isfile(path):
+                img = Gtk.Image.new_from_file(path)
+                img.set_pixel_size(size)
+                while child := holder.get_first_child():
+                    holder.remove(child)
+                holder.append(img)
+            return False
+
+        backend.fetch_cached_media(
+            app.icon_url, lambda path: GLib.idle_add(_swap, path)
+        )
+        return holder
+
+    display = Gdk.Display.get_default()
+    if app.icon_name and display is not None:
+        theme = Gtk.IconTheme.get_for_display(display)
+        if theme.has_icon(app.icon_name):
+            img = Gtk.Image.new_from_icon_name(app.icon_name)
+            img.set_pixel_size(size)
+            return img
+
+    return Adw.Avatar(size=size, text=app.name, show_initials=True)
 
 
 class AppDetailPage(Adw.NavigationPage):
@@ -115,7 +145,7 @@ class AppDetailPage(Adw.NavigationPage):
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=20)
         icon_frame = Gtk.Box()
         icon_frame.add_css_class("amelia-icon-tile")
-        icon_frame.append(_make_app_icon_widget(app, 84))
+        icon_frame.append(_make_app_icon_widget(app, 84, self.backend))
         header.append(icon_frame)
 
         meta = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -276,11 +306,13 @@ class StoreWindow(Adw.ApplicationWindow):
         rail.add_css_class("amelia-rail")
         outer.append(rail)
 
+        brand_handle = Gtk.WindowHandle()
         brand_icon = Gtk.Image.new_from_icon_name("amelia-store")
         brand_icon.set_pixel_size(34)
         brand_icon.set_margin_top(6)
         brand_icon.set_margin_bottom(14)
-        rail.append(brand_icon)
+        brand_handle.set_child(brand_icon)
+        rail.append(brand_handle)
 
         self.rail_buttons: dict[str, Gtk.Button] = {}
         for key, label, icon_name in [
@@ -299,30 +331,48 @@ class StoreWindow(Adw.ApplicationWindow):
         right.set_hexpand(True)
         outer.append(right)
 
-        # Top Search Pill + Source Filter + Refresh
+        # Top Draggable Header: Search Pill + Segmented Source Pills + Refresh + WindowControls
+        top_handle = Gtk.WindowHandle()
         top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         top_bar.set_margin_top(12)
         top_bar.set_margin_bottom(8)
         top_bar.set_margin_start(16)
         top_bar.set_margin_end(16)
-        right.append(top_bar)
+        top_handle.set_child(top_bar)
+        right.append(top_handle)
 
         win_controls = Gtk.WindowControls(side=Gtk.PackType.END)
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_placeholder_text("Search for apps & games")
-        self.search_entry.set_hexpand(True)
+        self.search_entry.set_size_request(280, -1)
+        self.search_entry.set_max_width_chars(38)
         self.search_entry.add_css_class("amelia-search-pill")
         self.search_entry.connect("search-changed", self._on_search_changed)
         top_bar.append(self.search_entry)
 
-        src_model = Gtk.StringList.new(["All sources", "Flatpak", "APT"])
-        self.src_dropdown = Gtk.DropDown(model=src_model)
-        self.src_dropdown.connect("notify::selected", self._on_source_changed)
-        top_bar.append(self.src_dropdown)
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        top_bar.append(spacer)
+
+        src_group = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        src_group.add_css_class("linked")
+        self.src_buttons: dict[str, Gtk.ToggleButton] = {}
+        first_src_btn: Gtk.ToggleButton | None = None
+        for key, label in [("all", "All"), ("flatpak", "Flatpak"), ("apt", "APT")]:
+            tb = Gtk.ToggleButton(label=label)
+            if first_src_btn is None:
+                first_src_btn = tb
+                tb.set_active(True)
+            else:
+                tb.set_group(first_src_btn)
+            tb.connect("toggled", self._on_source_toggled, key)
+            src_group.append(tb)
+            self.src_buttons[key] = tb
+        top_bar.append(src_group)
 
         refresh_btn = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
         refresh_btn.set_tooltip_text("Refresh catalog")
-        refresh_btn.connect("clicked", lambda _b: self._reload_catalog())
+        refresh_btn.connect("clicked", lambda _b: self._reload_catalog(force=True))
         top_bar.append(refresh_btn)
         top_bar.append(win_controls)
 
@@ -402,14 +452,14 @@ class StoreWindow(Adw.ApplicationWindow):
         self._update_nav_styles()
         self._render_feed()
 
-    def _on_source_changed(self, dropdown: Gtk.DropDown, _pspec) -> None:
-        idx = dropdown.get_selected()
-        self.source_filter = ["all", "flatpak", "apt"][idx] if idx in (0, 1, 2) else "all"
-        self._render_feed()
+    def _on_source_toggled(self, btn: Gtk.ToggleButton, key: str) -> None:
+        if btn.get_active():
+            self.source_filter = key
+            self._render_feed()
 
-    def _reload_catalog(self) -> None:
+    def _reload_catalog(self, force: bool = False) -> None:
         def worker() -> None:
-            apps = self.backend.load_catalog()
+            apps = self.backend.load_catalog(force_refresh=force)
             GLib.idle_add(self._on_catalog_loaded, apps)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -473,35 +523,43 @@ class StoreWindow(Adw.ApplicationWindow):
 
         if self.search_query or self.nav_section in ("installed", "updates"):
             self._append_grid_section(
-                "Search results" if self.search_query else self.nav_section.title(),
-                items[:60],
+                f"Search results ({len(items)})"
+                if self.search_query
+                else f"{self.nav_section.title()} ({len(items)})",
+                items[:120],
             )
             return
 
         if self.nav_section == "games":
-            self._append_banner_carousel("Featured Games", items[:6])
-            self._append_icon_carousel("Popular Games", items[:15])
+            featured_games = [a for a in items if a.screenshots] or items
+            self._append_banner_carousel("Featured Games", featured_games[:8])
+            self._append_icon_carousel("Popular Games", items[:18])
+            self._append_grid_section(f"All Games ({len(items)})", items[:90])
             return
 
         # Play Store Tablet MD3 home feed
         featured = [a for a in items if a.screenshots] or items
         self._append_banner_carousel("Suggested for you", featured[:8])
 
-        essential = [a for a in items if not a.is_game][:16]
+        essential = [a for a in items if not a.is_game and a.icon_url][:18] or [
+            a for a in items if not a.is_game
+        ][:18]
         if essential:
             self._append_icon_carousel("Essential Linux Apps", essential)
 
         media = [
             a for a in items if any(c in a.categories for c in ("AudioVideo", "Graphics"))
-        ][:16]
+        ][:18]
         if media:
             self._append_icon_carousel("Creative & Media", media)
 
         office = [
             a for a in items if any(c in a.categories for c in ("Office", "Utility", "Development"))
-        ][:16]
+        ][:18]
         if office:
             self._append_icon_carousel("Productivity & Dev", office)
+
+        self._append_grid_section(f"Browse Catalog ({len(items)})", items[:90])
 
     def _append_banner_carousel(self, title: str, apps: list[AppEntry]) -> None:
         if not apps:
@@ -538,7 +596,7 @@ class StoreWindow(Adw.ApplicationWindow):
                 lambda p, w=pic: GLib.idle_add(AppDetailPage._set_pic, w, p),
             )
         else:
-            icon = _make_app_icon_widget(app, 64)
+            icon = _make_app_icon_widget(app, 64, self.backend)
             icon.set_hexpand(True)
             icon.set_vexpand(True)
             icon.set_halign(Gtk.Align.CENTER)
@@ -550,7 +608,7 @@ class StoreWindow(Adw.ApplicationWindow):
         footer.set_margin_start(10)
         footer.set_margin_end(10)
         footer.set_margin_bottom(10)
-        footer.append(_make_app_icon_widget(app, 42))
+        footer.append(_make_app_icon_widget(app, 42, self.backend))
 
         txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         txt.set_hexpand(True)
@@ -623,7 +681,7 @@ class StoreWindow(Adw.ApplicationWindow):
         tile.add_css_class("amelia-icon-tile")
         tile.set_size_request(104, 104)
         tile.set_halign(Gtk.Align.CENTER)
-        icon = _make_app_icon_widget(app, 68)
+        icon = _make_app_icon_widget(app, 68, self.backend)
         icon.set_hexpand(True)
         icon.set_vexpand(True)
         icon.set_halign(Gtk.Align.CENTER)
