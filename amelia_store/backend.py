@@ -234,8 +234,8 @@ class StoreBackend:
         for i in range(components.get_size()):
             if len(apps) >= limit:
                 break
-            comp = components.index(i)
-            if comp.get_kind() != AppStream.ComponentKind.DESKTOP_APP:
+            comp = components.index_safe(i)
+            if comp is None or comp.get_kind() != AppStream.ComponentKind.DESKTOP_APP:
                 continue
             cid = comp.get_id() or ""
             name = comp.get_name() or ""
