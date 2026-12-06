@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Amelia Store
+GenericName=App Store
+Comment=Discover and install Linux apps and games (Flatpak & APT)
+Exec=amelia-store %U
+Icon=amelia-store
+Terminal=false
+Categories=System;PackageManager;
+Keywords=store;apps;games;install;flatpak;apt;
+StartupNotify=true

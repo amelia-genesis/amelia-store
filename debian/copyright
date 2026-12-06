@@ -1,0 +1,9 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: amelia-store
+Source: https://github.com/amelia-genesis/amelia-store
+
+Files: *
+Copyright: 2026 Limorina
+License: BSD-3-Clause
+ SPDX-License-Identifier: BSD-3-Clause
+ See /usr/share/common-licenses/BSD for the 3-clause BSD license terms.

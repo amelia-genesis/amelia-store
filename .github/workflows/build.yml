@@ -1,0 +1,54 @@
+name: Build Debian Package
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: debian:testing
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install packaging dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            debhelper \
+            devscripts \
+            dpkg-dev \
+            fakeroot \
+            python3
+
+      - name: Build .deb package
+        run: |
+          chmod +x debian/rules bin/amelia-store
+          dpkg-buildpackage -us -uc -b
+          mkdir -p dist
+          cp ../amelia-store_*.deb dist/
+          ls -lh dist/
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: amelia-store-deb
+          path: dist/*.deb
+
+      - name: Publish to GitHub Release (nightly)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nightly
+          name: Nightly Build
+          prerelease: true
+          files: dist/*.deb
