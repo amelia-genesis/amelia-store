@@ -126,6 +126,7 @@ def _serve_stream(
     def notify(method: str, params: dict[str, Any]) -> None:
         send_json({"jsonrpc": "2.0", "method": method, "params": params})
 
+    threads: list[threading.Thread] = []
     for raw in rfile:
         text = raw.decode("utf-8", errors="replace").strip()
         if not text:
@@ -140,7 +141,12 @@ def _serve_stream(
             resp = handler.handle_request(r, notify=notify)
             send_json(resp)
 
-        threading.Thread(target=_dispatch, daemon=True).start()
+        t = threading.Thread(target=_dispatch, daemon=True)
+        t.start()
+        threads.append(t)
+
+    for t in threads:
+        t.join()
 
 
 def serve_unix_socket(sock_path: str | None = None) -> int:
