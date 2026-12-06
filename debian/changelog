@@ -1,3 +1,12 @@
+amelia-store (0.2.0-1) testing; urgency=medium
+
+  * Split backend into pluggable multi-distro amelia-stored JSON-RPC daemon
+    supporting Flathub, Canonical snapd, APT, DNF, and Pacman (+ paru/yay).
+  * Drop GTK4/Adwaita runtime dependencies; bin/amelia-store launches the
+    ChromeOS-MD3-native amelia-store-ui binary.
+
+ -- Limorina <limorina@users.noreply.github.com>  Sun, 06 Dec 2026 10:42:00 +0700
+
 amelia-store (0.1.0-3) testing; urgency=medium
 
   * Replace Gtk.DropDown with inline MD3 segmented source buttons (All/Flatpak/APT).

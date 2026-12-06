@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+"""Daemon entrypoint for Amelia Store multi-distro package backend."""
+
+import os
+import sys
+
+PKG_ROOT = "/usr/lib/amelia-store"
+if os.path.isdir(PKG_ROOT) and PKG_ROOT not in sys.path:
+    sys.path.insert(0, PKG_ROOT)
+
+from amelia_store.daemon import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

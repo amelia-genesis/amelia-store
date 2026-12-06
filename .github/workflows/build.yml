@@ -31,6 +31,10 @@ jobs:
             fakeroot \
             python3
 
+      - name: Run unit tests
+        run: |
+          python3 -m unittest discover -s tests -v
+
       - name: Build .deb package
         run: |
           chmod +x debian/rules bin/amelia-store

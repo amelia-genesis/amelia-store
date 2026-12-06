@@ -1,4 +1,5 @@
 amelia_store/* usr/lib/amelia-store/amelia_store/
 bin/amelia-store usr/bin/
+bin/amelia-stored usr/bin/
 data/amelia-store.desktop usr/share/applications/
 data/amelia-store.svg usr/share/icons/hicolor/scalable/apps/

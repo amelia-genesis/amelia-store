@@ -11,18 +11,12 @@ Package: amelia-store
 Architecture: all
 Depends:
  python3,
- python3-gi,
- gir1.2-gtk-4.0,
- gir1.2-adw-1,
- gir1.2-appstream-1.0,
- gir1.2-packagekitglib-1.0,
- gir1.2-soup-3.0,
  ${misc:Depends},
 Recommends:
  flatpak,
  packagekit,
  appstream,
-Description: Play Store Tablet MD3 App Store for Amelia Shell
- Standalone GTK4/Libadwaita application store supporting Flatpak and APT
- (PackageKit) with AppStream metadata and Amelia Shell Promise App / search
- integration.
+Description: Multi-distro App Store backend daemon & launcher for Amelia Shell
+ Pluggable package backend (amelia-stored) supporting Flathub/Flatpak,
+ Canonical Snap (snapd), Debian APT, Fedora DNF, and Arch Pacman/AUR over
+ JSON-RPC for the ChromeOS-MD3-native Amelia Store UI.

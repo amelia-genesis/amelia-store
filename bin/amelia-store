@@ -1,38 +1,39 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
-"""Launcher entrypoint for Amelia Store."""
+"""Launcher for ChromeOS-MD3-native Amelia Store UI + amelia-stored backend."""
 
 import os
+import shutil
+import subprocess
 import sys
 
-# If launched from amelia-shell, LD_LIBRARY_PATH may contain amelia-shell's
-# bundled libvulkan.so.1 (which lacks vkCreateWaylandSurfaceKHR needed by GTK4).
-# Strip those entries and re-exec before glibc/GI loads libgtk-4.so.1.
-_ld_path = os.environ.get("LD_LIBRARY_PATH", "")
-if _ld_path:
-    _parts = [p for p in _ld_path.split(":") if p]
-    _cleaned = [
-        p for p in _parts
-        if "amelia-shell" not in p
-        and "amelia-run" not in p
-        and not (
-            not p.startswith("/usr/lib")
-            and os.path.exists(os.path.join(p, "libvulkan.so.1"))
-        )
-    ]
-    if len(_cleaned) != len(_parts):
-        if _cleaned:
-            os.environ["LD_LIBRARY_PATH"] = ":".join(_cleaned)
-        else:
-            os.environ.pop("LD_LIBRARY_PATH", None)
-        os.execv(sys.executable, [sys.executable, *sys.argv])
 
-# Support running both from source checkout and /usr/lib/amelia-store.
-PKG_ROOT = "/usr/lib/amelia-store"
-if os.path.isdir(PKG_ROOT) and PKG_ROOT not in sys.path:
-    sys.path.insert(0, PKG_ROOT)
+def _find_ui_binary() -> str | None:
+    for candidate in (
+        "/usr/lib/amelia-shell/amelia-store-ui",
+        shutil.which("amelia-store-ui"),
+    ):
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
 
-from amelia_store.ui import main  # noqa: E402
+
+def main() -> int:
+    ui_bin = _find_ui_binary()
+    if ui_bin:
+        env = os.environ.copy()
+        shell_lib = "/usr/lib/amelia-shell"
+        if os.path.isdir(shell_lib):
+            ld = env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = f"{shell_lib}:{ld}" if ld else shell_lib
+        os.execve(ui_bin, [ui_bin, *sys.argv[1:]], env)
+
+    # Fallback if UI binary isn't installed yet: start daemon in foreground.
+    sys.stderr.write(
+        "amelia-store-ui not found; install amelia-shell (>= 0.1.0-12) for ChromeOS-MD3 UI.\n"
+    )
+    return 1
+
 
 if __name__ == "__main__":
     sys.exit(main())
